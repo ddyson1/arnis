@@ -98,6 +98,14 @@ pub struct Args {
     #[arg(long = "no-3d", default_value_t = true, action = ArgAction::SetFalse)]
     pub use_3d: bool,
 
+    /// Skip the OpenStreetMap (Overpass) query and take buildings from Overture Maps
+    /// alone. For when Overpass is unavailable: rate-limited, down, or unreachable behind
+    /// a restrictive network. Overture carries building footprints only, so roads, railways,
+    /// waterways and every other OSM object are absent from the result; terrain and land
+    /// cover are unaffected. Requires --overture (on by default).
+    #[arg(long = "no-osm", default_value_t = false)]
+    pub no_osm: bool,
+
     /// Enable debug mode (optional)
     #[arg(long)]
     pub debug: bool,
@@ -259,6 +267,22 @@ impl Args {
     pub fn skip_objects_due_to_scale(&self) -> bool {
         !self.mode.skip_objects() && self.scale < OBJECT_SKIP_SCALE
     }
+
+    /// Whether this run skips the OpenStreetMap (Overpass) query.
+    ///
+    /// True when every object source is off, and additionally under `--no-osm`, which
+    /// drops OSM while leaving Overture footprints in place.
+    pub fn skip_osm(&self) -> bool {
+        self.skip_objects() || self.no_osm
+    }
+
+    /// Whether this run skips Overture building footprints.
+    ///
+    /// `--no-osm` deliberately does not imply this: dropping OSM is the reason Overture
+    /// is being asked for in the first place.
+    pub fn skip_overture(&self) -> bool {
+        self.skip_objects()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
@@ -317,9 +341,25 @@ pub fn validate_args(args: &Args) -> Result<(), String> {
         return Err("--map-preview is not supported for Luanti worlds.".to_string());
     }
 
+    // --no-osm leans entirely on Overture for objects, so turning both off would generate
+    // bare terrain while still claiming to place objects. Terrain-only says that outright.
+    if args.no_osm && !args.overture && !args.mode.skip_objects() {
+        return Err(
+            "--no-osm drops OpenStreetMap objects and leaves Overture as the only object source, \
+             but --overture=false disables it too. Drop one of them, or use --mode terrain-only."
+                .to_string(),
+        );
+    }
+
     // A bounding box is required unless a local --file supplies one to derive it from.
     // Terrain-only mode ignores --file (it never loads OSM objects), so it always needs --bbox.
     if args.bbox.is_none() {
+        if args.no_osm {
+            return Err(
+                "--no-osm requires --bbox (a local --file is an OSM source, which --no-osm skips)."
+                    .to_string(),
+            );
+        }
         if args.skip_objects() {
             return Err(
                 "--mode terrain-only requires --bbox (a local --file is ignored in terrain-only mode)."

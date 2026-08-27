@@ -152,10 +152,16 @@ fn run_cli() {
             "Note:".yellow().bold()
         );
     }
-    // Terrain-only never touches Overpass, so the OSM in/out file args have nothing to act on.
-    if args.skip_objects() && (args.file.is_some() || args.save_json_file.is_some()) {
+    // Neither terrain-only nor --no-osm touches Overpass, so the OSM in/out file args have
+    // nothing to act on.
+    if args.skip_osm() && (args.file.is_some() || args.save_json_file.is_some()) {
+        let reason = if args.skip_objects() {
+            "--mode terrain-only"
+        } else {
+            "--no-osm"
+        };
         eprintln!(
-            "{} --mode terrain-only skips OpenStreetMap objects; --file/--save-json-file are ignored.",
+            "{} {reason} skips OpenStreetMap objects; --file/--save-json-file are ignored.",
             "Note:".yellow().bold()
         );
     }
@@ -168,8 +174,9 @@ fn run_cli() {
     // BEFORE the parallel fetch scope (Overture + land cover need the bbox) and before the bedrock
     // world-name / area-size steps below. The parsed data is kept in `preloaded_osm` so the file
     // isn't read twice. The Overpass and terrain-only paths already know the bbox from --bbox.
+    // --no-osm is an OSM skip too, so it takes the same branch and requires --bbox.
     let skip_objects = args.skip_objects();
-    let (mut preloaded_osm, effective_bbox) = match (skip_objects, args.file.as_deref()) {
+    let (mut preloaded_osm, effective_bbox) = match (args.skip_osm(), args.file.as_deref()) {
         (false, Some(file)) => {
             let (data, file_bounds) = match retrieve_data::fetch_data_from_file(file) {
                 Ok(loaded) => loaded,
@@ -322,17 +329,23 @@ fn run_cli() {
             "{} Terrain-only mode: skipping OpenStreetMap and Overture objects",
             "[1/7]".bold()
         );
+    } else if args.no_osm {
+        println!(
+            "{} --no-osm: skipping the OpenStreetMap query; buildings come from Overture Maps \
+             alone (no roads, railways or waterways)",
+            "[1/7]".bold()
+        );
     }
 
     // OSM, Overture and elevation/land-cover fetches only need the bbox, so run them in parallel.
-    if args.overture && !skip_objects {
+    if args.overture && !args.skip_overture() {
         println!("{} Fetching Overture Maps data...", "  [+]".bold());
     }
     let fetch_start = std::time::Instant::now();
     let (raw_data, overture_data, mut ground) = std::thread::scope(|s| {
         let overture_handle = s.spawn(|| {
             let t = std::time::Instant::now();
-            let data = if args.overture && !skip_objects {
+            let data = if args.overture && !args.skip_overture() {
                 overture::fetch_overture_buildings(&effective_bbox, args.scale, args.debug)
             } else {
                 overture::OvertureData::default()
@@ -347,9 +360,10 @@ fn run_cli() {
 
         let t = std::time::Instant::now();
         // A local file was already parsed up front (to derive the bbox), so reuse that data.
-        // Terrain-only carries no objects. Otherwise fetch from Overpass, in parallel with the
+        // Terrain-only carries no objects and --no-osm drops the OSM half specifically; both
+        // start from an empty set. Otherwise fetch from Overpass, in parallel with the
         // Overture and land-cover fetches spawned above.
-        let raw_data = if skip_objects {
+        let raw_data = if args.skip_osm() {
             osm_parser::OsmData::empty()
         } else if let Some(data) = preloaded_osm.take() {
             data
@@ -422,7 +436,7 @@ fn run_cli() {
             "  Added {} buildings from Overture Maps",
             added.to_string().bright_white().bold()
         );
-    } else if args.overture && !skip_objects && enriched == 0 {
+    } else if args.overture && !args.skip_overture() && enriched == 0 {
         println!("  No additional buildings from Overture Maps for this area");
     }
 

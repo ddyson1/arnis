@@ -1278,6 +1278,9 @@ fn gui_start_generation(
                 canopy_height: canopy_height_enabled,
                 overture: overture_enabled,
                 use_3d: use_3d_enabled,
+                // CLI-only escape hatch for an unreachable Overpass; the GUI always
+                // has the OSM query available to it.
+                no_osm: false,
                 debug: false,
                 timeout: Some(std::time::Duration::from_secs(40)),
                 spawn_lat: None,
